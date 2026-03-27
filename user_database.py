@@ -1,0 +1,296 @@
+"""
+User Database Manager
+Handles user registration, password verification, and user data storage
+Uses JSON for user credentials and face encodings
+"""
+
+import json
+import hashlib
+import os
+from pathlib import Path
+from typing import Dict, Optional, Tuple
+
+
+class UserDatabase:
+    """Manages user accounts with secure password hashing"""
+    
+    def __init__(self, db_file="database/users.json", encodings_dir="database/encodings"):
+        """
+        Initialize user database
+        
+        Args:
+            db_file: Path to user database JSON file
+            encodings_dir: Directory for storing face encodings
+        """
+        self.db_file = db_file
+        self.encodings_dir = encodings_dir
+        
+        # Create directories
+        Path(self.db_file).parent.mkdir(parents=True, exist_ok=True)
+        Path(self.encodings_dir).mkdir(parents=True, exist_ok=True)
+        
+        # Initialize database if it doesn't exist
+        if not os.path.exists(self.db_file):
+            self._save_database({})
+    
+    def _hash_password(self, password: str) -> str:
+        """
+        Hash password using SHA-256
+        
+        Args:
+            password: Plain text password
+            
+        Returns:
+            Hashed password (hex string)
+        """
+        return hashlib.sha256(password.encode()).hexdigest()
+    
+    def _load_database(self) -> Dict:
+        """
+        Load user database from JSON file
+        
+        Returns:
+            Dictionary of users or empty dict if file doesn't exist
+        """
+        try:
+            if os.path.exists(self.db_file):
+                with open(self.db_file, 'r') as f:
+                    return json.load(f)
+        except Exception as e:
+            print(f"⚠️ Error loading database: {e}")
+        
+        return {}
+    
+    def _save_database(self, data: Dict) -> bool:
+        """
+        Save user database to JSON file
+        
+        Args:
+            data: User data dictionary
+            
+        Returns:
+            Boolean indicating success
+        """
+        try:
+            with open(self.db_file, 'w') as f:
+                json.dump(data, f, indent=4)
+            return True
+        except Exception as e:
+            print(f"❌ Error saving database: {e}")
+            return False
+    
+    def user_exists(self, username: str) -> bool:
+        """
+        Check if user already exists
+        
+        Args:
+            username: Username to check
+            
+        Returns:
+            Boolean indicating if user exists
+        """
+        db = self._load_database()
+        return username in db
+    
+    def register_user(self, username: str, password: str) -> Tuple[bool, str]:
+        """
+        Register a new user
+        
+        Args:
+            username: Desired username
+            password: Desired password
+            
+        Returns:
+            Tuple of (success, message)
+        """
+        # Validate inputs
+        if not username or not password:
+            return False, "❌ Username and password cannot be empty"
+        
+        if len(username) < 3:
+            return False, "❌ Username must be at least 3 characters"
+        
+        if len(password) < 4:
+            return False, "❌ Password must be at least 4 characters"
+        
+        if not username.isalnum():
+            return False, "❌ Username must contain only letters and numbers"
+        
+        # Check if user already exists
+        if self.user_exists(username):
+            return False, f"❌ User '{username}' already exists"
+        
+        # Hash password and save user
+        db = self._load_database()
+        hashed_pwd = self._hash_password(password)
+        
+        db[username] = {
+            "password_hash": hashed_pwd,
+            "face_encoding": None,
+            "face_image": None,
+            "created_at": str(Path(__file__).stat().st_mtime)
+        }
+        
+        if self._save_database(db):
+            print(f"✓ User '{username}' registered successfully")
+            return True, f"✅ User '{username}' registered with password"
+        else:
+            return False, "❌ Error saving user to database"
+    
+    def verify_password(self, username: str, password: str) -> Tuple[bool, str]:
+        """
+        Verify user password
+        
+        Args:
+            username: Username
+            password: Password to verify
+            
+        Returns:
+            Tuple of (success, message)
+        """
+        if not self.user_exists(username):
+            return False, f"❌ User '{username}' not found"
+        
+        db = self._load_database()
+        user_data = db[username]
+        
+        # Hash provided password and compare
+        hashed_pwd = self._hash_password(password)
+        
+        if hashed_pwd == user_data["password_hash"]:
+            return True, f"✓ Password verified for user '{username}'"
+        else:
+            return False, "❌ Incorrect password"
+    
+    def save_face_encoding(self, username: str, face_encoding) -> bool:
+        """
+        Save face encoding for user
+        
+        Args:
+            username: Username
+            face_encoding: Face encoding (can be dict or array)
+            
+        Returns:
+            Boolean indicating success
+        """
+        if not self.user_exists(username):
+            print(f"❌ User '{username}' not found")
+            return False
+        
+        try:
+            db = self._load_database()
+            
+            # Convert numpy array to list if needed
+            if hasattr(face_encoding, 'tolist'):
+                face_encoding = face_encoding.tolist()
+            
+            db[username]["face_encoding"] = face_encoding
+            
+            if self._save_database(db):
+                print(f"✓ Face encoding saved for user '{username}'")
+                return True
+            return False
+        
+        except Exception as e:
+            print(f"❌ Error saving face encoding: {e}")
+            return False
+    
+    def get_face_encoding(self, username: str):
+        """
+        Get face encoding for user
+        
+        Args:
+            username: Username
+            
+        Returns:
+            Face encoding or None if not found
+        """
+        if not self.user_exists(username):
+            return None
+        
+        db = self._load_database()
+        encoding = db[username].get("face_encoding")
+        
+        if encoding:
+            # Convert list back to numpy array if needed
+            try:
+                import numpy as np
+                return np.array(encoding)
+            except:
+                return encoding
+        
+        return None
+    
+    def get_all_users(self) -> list:
+        """
+        Get list of all registered usernames
+        
+        Returns:
+            List of usernames
+        """
+        db = self._load_database()
+        return list(db.keys())
+    
+    def user_has_face(self, username: str) -> bool:
+        """
+        Check if user has registered face encoding
+        
+        Args:
+            username: Username
+            
+        Returns:
+            Boolean indicating if face is registered
+        """
+        if not self.user_exists(username):
+            return False
+        
+        db = self._load_database()
+        return db[username].get("face_encoding") is not None
+    
+    def delete_user(self, username: str) -> bool:
+        """
+        Delete a user account
+        
+        Args:
+            username: Username to delete
+            
+        Returns:
+            Boolean indicating success
+        """
+        if not self.user_exists(username):
+            return False
+        
+        try:
+            db = self._load_database()
+            del db[username]
+            return self._save_database(db)
+        except Exception as e:
+            print(f"❌ Error deleting user: {e}")
+            return False
+    
+    def get_user_info(self, username: str) -> Optional[Dict]:
+        """
+        Get user information
+        
+        Args:
+            username: Username
+            
+        Returns:
+            User data dictionary or None
+        """
+        if not self.user_exists(username):
+            return None
+        
+        db = self._load_database()
+        return db[username]
+
+
+# Global database instance
+_db = None
+
+def get_database() -> UserDatabase:
+    """Get or create global database instance"""
+    global _db
+    if _db is None:
+        _db = UserDatabase()
+    return _db
