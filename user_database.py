@@ -57,7 +57,7 @@ class UserDatabase:
                 with open(self.db_file, 'r') as f:
                     return json.load(f)
         except Exception as e:
-            print(f"⚠️ Error loading database: {e}")
+            print(f"[WARN] Error loading database: {e}")
         
         return {}
     
@@ -76,7 +76,7 @@ class UserDatabase:
                 json.dump(data, f, indent=4)
             return True
         except Exception as e:
-            print(f"❌ Error saving database: {e}")
+            print(f"[ERROR] Error saving database: {e}")
             return False
     
     def user_exists(self, username: str) -> bool:
@@ -105,20 +105,28 @@ class UserDatabase:
         """
         # Validate inputs
         if not username or not password:
-            return False, "❌ Username and password cannot be empty"
+            return False, "Username and password cannot be empty"
         
         if len(username) < 3:
-            return False, "❌ Username must be at least 3 characters"
+            return False, "Username must be at least 3 characters"
         
-        if len(password) < 4:
-            return False, "❌ Password must be at least 4 characters"
+        if len(password) < 8:
+            return False, "Password must be at least 8 characters"
+
+        has_letter = any(c.isalpha() for c in password)
+        has_digit = any(c.isdigit() for c in password)
+        special_chars = set("@!#$%&*?")
+        has_special = any(c in special_chars for c in password)
+
+        if not (has_letter and has_digit and has_special):
+            return False, "Use a strong password like loki@79 (8+ chars, letter, number, symbol)."
         
         if not username.isalnum():
-            return False, "❌ Username must contain only letters and numbers"
+            return False, "Username must contain only letters and numbers"
         
         # Check if user already exists
         if self.user_exists(username):
-            return False, f"❌ User '{username}' already exists"
+            return False, f"User '{username}' already exists"
         
         # Hash password and save user
         db = self._load_database()
@@ -132,10 +140,10 @@ class UserDatabase:
         }
         
         if self._save_database(db):
-            print(f"✓ User '{username}' registered successfully")
-            return True, f"✅ User '{username}' registered with password"
+            print(f"[OK] User '{username}' registered successfully")
+            return True, f"User '{username}' registered with password"
         else:
-            return False, "❌ Error saving user to database"
+            return False, "Error saving user to database"
     
     def verify_password(self, username: str, password: str) -> Tuple[bool, str]:
         """
@@ -149,7 +157,7 @@ class UserDatabase:
             Tuple of (success, message)
         """
         if not self.user_exists(username):
-            return False, f"❌ User '{username}' not found"
+            return False, f"User '{username}' not found"
         
         db = self._load_database()
         user_data = db[username]
@@ -158,9 +166,35 @@ class UserDatabase:
         hashed_pwd = self._hash_password(password)
         
         if hashed_pwd == user_data["password_hash"]:
-            return True, f"✓ Password verified for user '{username}'"
+            return True, f"Password verified for user '{username}'"
         else:
-            return False, "❌ Incorrect password"
+            return False, "Incorrect password"
+    
+    def update_password(self, username: str, new_password: str) -> Tuple[bool, str]:
+        """
+        Update user password
+        
+        Args:
+            username: Username of account to update
+            new_password: New password (plain text)
+            
+        Returns:
+            Tuple of (success: bool, message: str)
+        """
+        if not self.user_exists(username):
+            return False, f"User '{username}' not found"
+        
+        db = self._load_database()
+        
+        # Hash and update password
+        hashed_pwd = self._hash_password(new_password)
+        db[username]["password_hash"] = hashed_pwd
+        
+        # Save updated database
+        if self._save_database(db):
+            return True, f"Password updated for user '{username}'"
+        else:
+            return False, "Failed to update password"
     
     def save_face_encoding(self, username: str, face_encoding) -> bool:
         """
@@ -174,7 +208,7 @@ class UserDatabase:
             Boolean indicating success
         """
         if not self.user_exists(username):
-            print(f"❌ User '{username}' not found")
+            print(f"[ERROR] User '{username}' not found")
             return False
         
         try:
@@ -187,12 +221,12 @@ class UserDatabase:
             db[username]["face_encoding"] = face_encoding
             
             if self._save_database(db):
-                print(f"✓ Face encoding saved for user '{username}'")
+                print(f"[OK] Face encoding saved for user '{username}'")
                 return True
             return False
         
         except Exception as e:
-            print(f"❌ Error saving face encoding: {e}")
+            print(f"[ERROR] Error saving face encoding: {e}")
             return False
     
     def get_face_encoding(self, username: str):
@@ -216,7 +250,7 @@ class UserDatabase:
             try:
                 import numpy as np
                 return np.array(encoding)
-            except:
+            except Exception:
                 return encoding
         
         return None
@@ -265,7 +299,7 @@ class UserDatabase:
             del db[username]
             return self._save_database(db)
         except Exception as e:
-            print(f"❌ Error deleting user: {e}")
+            print(f"[ERROR] Error deleting user: {e}")
             return False
     
     def get_user_info(self, username: str) -> Optional[Dict]:

@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Face Authentication | Deepfake Detection</title>
+    <link rel="stylesheet" href="style.css">
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+    <div class="background-effects">
+        <div class="orb orb-1"></div>
+        <div class="orb orb-2"></div>
+    </div>
+
+    <div id="toast" class="toast hidden">
+        <span id="toast-icon"></span>
+        <span id="toast-msg"></span>
+    </div>
+
+    <main class="app-container">
+        <section id="page-auth" class="glass-card active-section">
+            <div class="card-header">
+                <div class="logo">
+                    <div class="shield-icon">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 2L3 7v5c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V7l-9-5z"/><path d="M9 12l2 2 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    </div>
+                    <h1>Face Authentication</h1>
+                </div>
+                <p class="subtitle">Deepfake detection • Liveness check • Face match</p>
+            </div>
+
+            <form id="auth-form" onsubmit="event.preventDefault();">
+                <div class="input-group">
+                    <label for="auth-username">Username</label>
+                    <input type="text" id="auth-username" class="form-input" autocomplete="off" required>
+                    <div class="field-hint">Use letters and numbers only (no spaces or symbols).</div>
+                </div>
+
+                <div class="input-group">
+                    <label for="auth-password">Password</label>
+                    <input type="password" id="auth-password" class="form-input" required>
+                    <div class="field-hint">Strong password like `loki@79`: 8+ chars, includes a letter, a number, and a symbol.</div>
+                </div>
+
+                <div class="auth-links-row">
+                    <button type="button" class="link-button" onclick="handleForgotPassword()">Forgot password?</button>
+                </div>
+
+                <div class="btn-group">
+                    <button type="button" class="btn btn-primary btn-glow" id="btn-start-scan" onclick="startFaceScan()">Start Face Scan</button>
+                </div>
+            </form>
+
+            <div class="mode-hint">
+                <span class="hint-label">Mode</span>
+                <span id="mode-pill" class="pill pill-info">LOGIN</span>
+            </div>
+
+            <div class="switch-prompt">
+                <span id="switch-text">New user?</span>
+                <button type="button" class="link-button" id="switch-mode-btn" onclick="toggleAuthMode()">Register here</button>
+            </div>
+        </section>
+
+        <section id="page-camera" class="glass-card hidden">
+            <div class="card-header">
+                <h2>Secure Camera Scan</h2>
+                <p class="subtitle">Keep your face centered for analysis</p>
+            </div>
+
+            <div class="scanner-container">
+                <div class="webcam-placeholder">
+                    <div class="webcam-placeholder-inner" role="img" aria-label="Webcam feed placeholder">
+                        <video id="live-feed" autoplay playsinline muted></video>
+                        <div class="webcam-placeholder-top">
+                            <span class="live-dot"></span>
+                            <span class="live-label">LIVE</span>
+                        </div>
+                        <div class="webcam-placeholder-center">
+                            <div class="cam-icon">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+                                    <path d="M23 7l-7 5 7 5V7z" stroke-linecap="round" stroke-linejoin="round"/>
+                                    <rect x="1" y="5" width="15" height="14" rx="3" stroke-linecap="round" stroke-linejoin="round"/>
+                                </svg>
+                            </div>
+                            <p class="cam-note">Webcam feed will appear here</p>
+                        </div>
+                        <div class="webcam-placeholder-bottom">
+                            <span class="chip" id="chip-user">USER: —</span>
+                            <span class="chip" id="chip-mode">MODE: LOGIN</span>
+                        </div>
+                    </div>
+                    
+                    <div class="bounding-box" id="scan-bbox">
+                        <div class="corner top-left"></div>
+                        <div class="corner top-right"></div>
+                        <div class="corner bottom-left"></div>
+                        <div class="corner bottom-right"></div>
+                        <div class="scanning-line"></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="status-container">
+                <div class="loader" id="scan-loader"></div>
+                <p id="scan-status" class="status-text">Detecting face...</p>
+            </div>
+
+            <div class="btn-row">
+                <button class="btn btn-outline" id="btn-cancel-scan" onclick="cancelScan()">Cancel</button>
+                <button class="btn btn-primary" id="btn-skip-to-result" onclick="finishScan()">Finish</button>
+            </div>
+        </section>
+
+        <section id="page-result" class="glass-card hidden">
+            <div class="card-header">
+                <h2>Result</h2>
+                <p class="subtitle">Security checks summary</p>
+            </div>
+
+            <div class="user-profile">
+                <div class="avatar-ring" id="result-avatar-ring">
+                    <div class="avatar-placeholder">👤</div>
+                </div>
+                <h3 id="result-username">User</h3>
+            </div>
+
+            <div class="metrics-grid">
+                <div class="metric-card">
+                    <span class="metric-label">Deepfake Result</span>
+                    <span id="result-deepfake" class="metric-value">—</span>
+                </div>
+                <div class="metric-card">
+                    <span class="metric-label">Liveness</span>
+                    <span id="result-liveness" class="metric-value">—</span>
+                </div>
+                <div class="metric-card span-2">
+                    <span class="metric-label">Authentication</span>
+                    <span id="result-match" class="metric-value">—</span>
+                </div>
+            </div>
+
+            <div class="final-verdict" id="final-verdict">
+                <h2 id="final-message">—</h2>
+                <p id="final-sub">Processing...</p>
+            </div>
+
+            <button class="btn btn-primary" onclick="showPage('page-auth')">Return</button>
+        </section>
+    </main>
+
+    <canvas id="capture-canvas" style="display:none;"></canvas>
+    <script src="script.js"></script>
+</body>
+</html>
