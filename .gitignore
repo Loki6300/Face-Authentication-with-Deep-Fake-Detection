@@ -3,3 +3,4 @@ dataset/
 *.png
 *.h5
 __pycache__/
+database/users.json
