@@ -10,6 +10,8 @@ import mediapipe as mp
 
 LEFT_EYE_IDX = [33, 160, 158, 133, 153, 144]
 RIGHT_EYE_IDX = [362, 385, 387, 263, 373, 380]
+MOUTH_CORNERS = [78, 308] # Left and Right outer corners
+EYE_CENTERS = [159, 386]  # Upper lid centers approx for normalization
 
 
 @dataclass
@@ -26,7 +28,7 @@ class AuthState:
 class LivenessAuthenticator:
     def __init__(
         self,
-        blink_target: int = 2,
+        blink_target: int = 1,
         ear_threshold: float = 0.20,
         challenge_timeout_s: float = 10.0,
         min_motion_std: float = 2.0,
@@ -55,10 +57,12 @@ class LivenessAuthenticator:
 
     @staticmethod
     def _random_challenge() -> Tuple[str, str]:
-        challenge_name = random.choice(["blink", "move_head"])
+        challenge_name = random.choice(["blink", "move_head", "smile"])
         if challenge_name == "blink":
-            return challenge_name, "Challenge: Blink naturally 2 times"
-        return challenge_name, "Challenge: Move your head left/right"
+            return challenge_name, "Blink naturally 1 time"
+        elif challenge_name == "smile":
+            return challenge_name, "Smile widely for the camera"
+        return challenge_name, "Turn your head left then right"
 
     def reset(self) -> None:
         self.auth_state = None
@@ -113,6 +117,10 @@ class LivenessAuthenticator:
                 ear_avg = (ear_left + ear_right) / 2.0
                 diagnostics["ear"] = ear_avg
 
+                mouth_ext = self._distance(landmarks[MOUTH_CORNERS[0]], landmarks[MOUTH_CORNERS[1]])
+                eye_dist = max(self._distance(landmarks[EYE_CENTERS[0]], landmarks[EYE_CENTERS[1]]), 1e-6)
+                smile_ratio = mouth_ext / eye_dist
+
                 eyes_closed = ear_avg < self.ear_threshold
                 if eyes_closed and not self._eyes_closed_prev:
                     self.auth_state.blink_count += 1
@@ -127,6 +135,11 @@ class LivenessAuthenticator:
                     if (diagnostics["motion_std"] or 0.0) >= self.min_motion_std:
                         self.auth_state.authenticated = True
                         self.auth_state.reason = "Live user verified (head-motion challenge)"
+                elif challenge_name == "smile":
+                    # Typical neutral face mouth-width to eye-dist ratio is ~0.9 to 1.1. Smiling pushes it above 1.15.
+                    if smile_ratio > 1.12:
+                        self.auth_state.authenticated = True
+                        self.auth_state.reason = "Live user verified (smile challenge)"
         else:
             # Fallback mode when face-mesh API is unavailable.
             if (diagnostics["motion_std"] or 0.0) >= (self.min_motion_std * 1.5):
@@ -134,6 +147,34 @@ class LivenessAuthenticator:
                 self.auth_state.reason = "Live user verified (motion fallback)"
 
         return self.auth_state, diagnostics
+
+    def process_batch(self, frames_bgr: list, challenge_name: str) -> dict:
+        """
+        Process a batch of pre-captured frames instantly for a specific challenge.
+        Bypasses the real-time timeout logic since frames are captured on the client.
+        """
+        self.reset()
+        self.auth_state = AuthState(
+            challenge_started_at=0.0,
+            challenge_name=challenge_name
+        )
+        
+        # We need sequential pseudo-timestamps to avoid timeout
+        pseudotime = 0.0
+        
+        for frame in frames_bgr:
+            # Simple fallback for face box since mediapipe detects its own inside process_frame
+            h, w = frame.shape[:2]
+            dummy_box = (int(w*0.3), int(h*0.3), int(w*0.4), int(h*0.4))
+            
+            state, diag = self.process_frame(frame, face_box=dummy_box, now_s=pseudotime)
+            pseudotime += 0.5 # Add half a second per frame
+            
+            if state and state.authenticated:
+                return {"pass": True, "reason": state.reason, "diagnostics": diag}
+                
+        reason = self.auth_state.reason if self.auth_state and self.auth_state.reason else f"Failed to detect {challenge_name}"
+        return {"pass": False, "reason": reason, "diagnostics": {}}
 
     @staticmethod
     def _distance(a, b) -> float:

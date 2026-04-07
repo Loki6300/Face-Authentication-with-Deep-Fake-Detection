@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Face Authentication | Deepfake Detection</title>
+    <meta name="description" content="Secure face-based authentication system with deepfake detection and liveness checks.">
     <link rel="stylesheet" href="/static/style.css">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 </head>
@@ -18,40 +19,73 @@
         <span id="toast-msg"></span>
     </div>
 
+    <!-- Server capability banner — shown if face_recognition not installed -->
+    <div id="fr-banner" class="fr-banner" style="display:none;">
+        ⚠️ <strong>face_recognition</strong> library not detected on the server.
+        Face login is disabled until you run: <code>pip install face-recognition</code>
+        <button onclick="this.parentElement.style.display='none'" style="margin-left:12px;background:none;border:1px solid rgba(255,255,255,0.25);color:inherit;border-radius:6px;padding:2px 8px;cursor:pointer;">Dismiss</button>
+    </div>
+
+    <!-- Full screen flash overlay to cast light on user's face -->
+    <div id="flash-overlay" style="position:fixed; top:0; left:0; width:100vw; height:100vh; z-index:9999; display:none; pointer-events:none;"></div>
+
     <main class="app-container">
 
         <!-- ==================== LOGIN / REGISTER ==================== -->
         <section id="page-auth" class="glass-card active-section">
             <div class="card-header">
                 <div class="logo">
-                    <!-- Shield icon -->
                     <div class="shield-icon">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 2L3 7v5c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V7l-9-5z"/><path d="M9 12l2 2 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>
                     </div>
                     <h1>Face Authentication</h1>
                 </div>
-                <p class="subtitle">Deepfake detection • Liveness check • Face match</p>
+                <p class="subtitle" id="auth-subtitle">No password needed — just your face</p>
             </div>
 
             <form id="auth-form" onsubmit="event.preventDefault();">
-                <div class="input-group">
+
+                <!-- Username — only shown in Register mode -->
+                <div class="input-group register-only" id="input-group-username" style="display:none;">
                     <label for="auth-username">Username</label>
-                    <input type="text" id="auth-username" class="form-input" autocomplete="off" required>
+                    <input type="text" id="auth-username" class="form-input" autocomplete="off" minlength="3" maxlength="30">
                     <div class="field-hint">Use letters and numbers only (no spaces or symbols).</div>
                 </div>
 
-                <div class="input-group">
+                <!-- Password — only shown in Register mode -->
+                <div class="input-group register-only" id="input-group-password" style="display:none;">
                     <label for="auth-password">Password</label>
-                    <input type="password" id="auth-password" class="form-input" required>
-                    <div class="field-hint">Strong password like `loki@79`: 8+ chars, includes a letter, a number, and a symbol.</div>
+                    <input type="password" id="auth-password" class="form-input" minlength="8">
+                    <div class="field-hint">Strong password like <code>loki@79</code>: 8+ chars, letter, number &amp; symbol.</div>
                 </div>
 
-                <div class="auth-links-row">
-                    <button type="button" class="link-button" onclick="handleForgotPassword()">Forgot password?</button>
+                <!-- Login mode — face scan hero -->
+                <div id="login-hero" class="login-hero">
+                    <div class="face-icon-ring">
+                        <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2">
+                            <!-- outer ring -->
+                            <circle cx="32" cy="32" r="28" stroke-opacity="0.3"/>
+                            <!-- face outline -->
+                            <circle cx="32" cy="30" r="14"/>
+                            <!-- eyes -->
+                            <circle cx="27" cy="28" r="2" fill="currentColor" stroke="none"/>
+                            <circle cx="37" cy="28" r="2" fill="currentColor" stroke="none"/>
+                            <!-- smile -->
+                            <path d="M26 35 Q32 41 38 35" stroke-linecap="round"/>
+                            <!-- scan corners -->
+                            <path d="M10 10 L10 18 M10 10 L18 10" stroke-width="2.5" stroke-linecap="round"/>
+                            <path d="M54 10 L54 18 M54 10 L46 10" stroke-width="2.5" stroke-linecap="round"/>
+                            <path d="M10 54 L10 46 M10 54 L18 54" stroke-width="2.5" stroke-linecap="round"/>
+                            <path d="M54 54 L54 46 M54 54 L46 54" stroke-width="2.5" stroke-linecap="round"/>
+                        </svg>
+                    </div>
+                    <p class="login-hero-text">Point your face at the camera.<br>We'll identify you automatically.</p>
                 </div>
 
                 <div class="btn-group">
-                    <button type="button" class="btn btn-primary btn-glow" id="btn-start-scan" onclick="startFaceScan()">Start Face Scan</button>
+                    <button type="button" class="btn btn-primary btn-glow" id="btn-start-scan" onclick="startFaceScan()">
+                        <span id="btn-scan-label">🔍 Scan My Face</span>
+                    </button>
                 </div>
             </form>
 
@@ -70,19 +104,25 @@
         <section id="page-camera" class="glass-card hidden">
             <div class="card-header">
                 <h2>Secure Camera Scan</h2>
-                <p class="subtitle">Keep your face centered for analysis</p>
+                <p class="subtitle" id="camera-subtitle">Keep your face centered — we'll identify you</p>
+            </div>
+
+            <!-- Active Liveness Challenge Prompt Container -->
+            <div id="challenge-prompt" style="display:none; text-align:center; padding:15px; margin-bottom:15px; background:rgba(99, 102, 241, 0.15); border:1px solid rgba(99, 102, 241, 0.4); border-radius:12px;">
+                <h3 id="challenge-title" style="color:var(--primary); font-size:1.4rem; margin-bottom:5px; animation: pulse 1.5s infinite;">Challenge</h3>
+                <p id="challenge-text" style="font-size:1.1rem; color:#fff;">Hold still...</p>
             </div>
 
             <div class="scan-steps" id="scan-steps">
                 <div class="scan-step active" id="step-face">Face</div>
                 <div class="scan-step" id="step-live">Liveness</div>
                 <div class="scan-step" id="step-deepfake">Deepfake</div>
-                <div class="scan-step" id="step-match">Match</div>
+                <div class="scan-step" id="step-match">Identify</div>
             </div>
 
             <div class="scanner-container">
                 <div class="webcam-placeholder">
-                    <div class="webcam-placeholder-inner" role="img" aria-label="Webcam feed placeholder">
+                    <div class="webcam-placeholder-inner" role="img" aria-label="Webcam feed">
                         <video id="live-feed" autoplay playsinline muted></video>
                         <div class="webcam-placeholder-top">
                             <span class="live-dot"></span>
@@ -135,12 +175,13 @@
                 <div class="avatar-ring" id="result-avatar-ring">
                     <div class="avatar-placeholder">👤</div>
                 </div>
-                <h3 id="result-username">User</h3>
+                <h3 id="result-username">—</h3>
+                <p id="result-username-label" class="result-username-label" style="display:none;">Identified User</p>
             </div>
 
             <div class="metrics-grid">
                 <div class="metric-card">
-                    <span class="metric-label">Deepfake Result</span>
+                    <span class="metric-label">Deepfake</span>
                     <span id="result-deepfake" class="metric-value">—</span>
                     <div class="score-track"><div class="score-fill" id="score-deepfake"></div></div>
                 </div>
@@ -150,7 +191,7 @@
                     <div class="score-track"><div class="score-fill" id="score-liveness"></div></div>
                 </div>
                 <div class="metric-card span-2">
-                    <span class="metric-label">Authentication</span>
+                    <span class="metric-label">Face Match</span>
                     <span id="result-match" class="metric-value">—</span>
                     <div class="score-track"><div class="score-fill" id="score-match"></div></div>
                 </div>

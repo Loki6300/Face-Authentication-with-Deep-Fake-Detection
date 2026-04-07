@@ -252,3 +252,37 @@ def predict_real_probability(model: Pipeline, face_bgr: np.ndarray) -> float:
     # Fallback for estimators without predict_proba.
     pred = model.predict(features)[0]
     return 1.0 if int(pred) == REAL_LABEL else 0.0
+
+
+def check_fft_texture(image_bgr: np.ndarray) -> Tuple[bool, float]:
+    """
+    Analyzes high and low frequency ratios using 2D FFT.
+    Screens and photos often lack the high-frequency detail of a real 3D face, 
+    or they have distinct moire pattern spikes.
+    Returns (is_real: bool, ratio_score: float).
+    """
+    gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
+    f = np.fft.fft2(gray)
+    fshift = np.fft.fftshift(f)
+    magnitude_spectrum = 20 * np.log(np.abs(fshift) + 1e-8)
+    
+    h, w = gray.shape
+    cy, cx = h // 2, w // 2
+    
+    # Mask out the DC component (central low frequencies - 15% radius)
+    mask = np.ones((h, w), np.uint8)
+    r = int(min(h, w) * 0.15)
+    cv2.circle(mask, (cx, cy), r, 0, -1)
+    
+    high_freq = magnitude_spectrum * mask
+    low_freq = magnitude_spectrum * (1 - mask)
+    
+    mean_high = np.mean(high_freq[high_freq > 0]) if np.any(high_freq > 0) else 0
+    mean_low = np.mean(low_freq[low_freq > 0]) if np.any(low_freq > 0) else 1
+    
+    ratio = mean_high / max(mean_low, 1e-6)
+    
+    # Empirically, real 3D webcam faces can vary wildly based on hardware sharpening.
+    # We use a very broad relaxed check to prevent extreme edge cases.
+    is_real = 0.20 < ratio < 1.70
+    return is_real, float(ratio)
