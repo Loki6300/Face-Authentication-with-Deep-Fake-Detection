@@ -111,7 +111,15 @@ class UserDatabase:
             return False, "Username must be at least 3 characters"
         
         if len(password) < 8:
-            return False, "Password must be at least 8 characters"
+            return False, "Password must be at least 8 characters (e.g., Loki@248)."
+
+        # 1st letter should be capital only (e.g., Loki@248)
+        if not password[0].isupper():
+            return False, "Password's 1st letter must be capital (e.g., Loki@248)."
+        
+        # Check if any other characters are uppercase
+        if any(c.isupper() for c in password[1:]):
+            return False, "Only the 1st letter should be capital (all other letters must be lowercase)."
 
         has_letter = any(c.isalpha() for c in password)
         has_digit = any(c.isdigit() for c in password)
@@ -119,7 +127,7 @@ class UserDatabase:
         has_special = any(c in special_chars for c in password)
 
         if not (has_letter and has_digit and has_special):
-            return False, "Use a strong password like loki@79 (8+ chars, letter, number, symbol)."
+            return False, "Use a strong password like Loki@248 (8+ chars, letter, number, symbol)."
         
         if not username.isalnum():
             return False, "Username must contain only letters and numbers"

@@ -183,23 +183,47 @@ function updateCameraChips() {
 function validateRegisterForm() {
     const user = ($('auth-username')?.value || '').trim();
     const pass = ($('auth-password')?.value || '');
+    const passEl = $('auth-password');
+
+    const setError = (msg) => {
+        showToast(msg, 'error');
+        if (passEl) {
+            passEl.classList.add('input-error', 'shake');
+            setTimeout(() => passEl.classList.remove('shake'), 500);
+            setTimeout(() => passEl.classList.remove('input-error'), 3000);
+            passEl.focus();
+        }
+        return false;
+    };
 
     if (!user) { showToast('Please enter a username.', 'error'); return false; }
     if (!/^[a-zA-Z0-9]+$/.test(user)) {
         showToast('Username must contain only letters and numbers.', 'error');
         return false;
     }
+
     if (pass.length < 8) {
-        showToast('Password must be at least 8 characters.', 'error');
-        return false;
+        return setError('Password must be at least 8 characters (e.g., Loki@248).');
     }
+
+    // 1st letter should be capital only
+    if (!/^[A-Z]/.test(pass)) {
+        return setError("Password's 1st letter must be capital (e.g., Loki@248).");
+    }
+
+    // No other capitals allowed
+    if (/[A-Z]/.test(pass.substring(1))) {
+        return setError("Only the 1st letter should be capital (all others lowercase).");
+    }
+
     const hasLetter  = /[A-Za-z]/.test(pass);
     const hasDigit   = /\d/.test(pass);
     const hasSpecial = /[@!#$%&*?]/.test(pass);
+
     if (!hasLetter || !hasDigit || !hasSpecial) {
-        showToast('Use a strong password like loki@79 (8+ chars, letter, number, symbol).', 'error');
-        return false;
+        return setError('Use a strong password like Loki@248 (8+ chars, 1st letter capital, number, symbol).');
     }
+
     return true;
 }
 

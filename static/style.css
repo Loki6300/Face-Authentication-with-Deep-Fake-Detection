@@ -412,3 +412,20 @@ body {
     from { transform: translateY(-100%); }
     to   { transform: translateY(0); }
 }
+
+/* ─ Password Error Effects ────────────────────────────────────────────── */
+.input-error {
+    border-color: var(--error) !important;
+    box-shadow: 0 0 10px var(--glow-error) !important;
+}
+
+.shake {
+    animation: shake-horizontal 0.5s cubic-bezier(.36,.07,.19,.97) both;
+}
+
+@keyframes shake-horizontal {
+    10%, 90% { transform: translateX(-1px); }
+    20%, 80% { transform: translateX(2px); }
+    30%, 50%, 70% { transform: translateX(-4px); }
+    40%, 60% { transform: translateX(4px); }
+}
