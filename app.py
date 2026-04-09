@@ -7,6 +7,9 @@ LOGIN  → face-only (no username / password required)
 REGISTER → username + password + face (unchanged)
 """
 
+import os
+import sys
+import warnings
 import cv2
 import numpy as np
 import base64
@@ -14,6 +17,13 @@ import traceback
 from pathlib import Path
 from flask import Flask, render_template, request, jsonify
 from flask_cors import CORS
+
+# Suppress noisy TensorFlow and oneDNN logs
+os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
+os.environ['TF_ENABLE_ONEDNN_OPTS'] = '0'
+
+# Suppress scikit-learn InconsistentVersionWarning
+warnings.filterwarnings("ignore", category=UserWarning, module="sklearn")
 
 # Import existing project modules
 from user_database import get_database
@@ -178,11 +188,13 @@ def find_user_by_face(live_encoding, tolerance=0.50):
             print(f"[WARN] Error comparing face for user '{username}': {e}")
             continue
 
-    if best_user is not None and best_distance <= tolerance:
+    if best_user is not None and isinstance(best_distance, (int, float)) and best_distance <= tolerance:
         print(f"[OK] Face matched: '{best_user}' (distance={best_distance:.4f})")
-        return best_user, best_distance
+        return best_user, float(best_distance)
 
-    print(f"[INFO] No face match (best_distance={best_distance:.4f}, tolerance={tolerance})")
+    # Convert best_distance to string for printing if it's not a number
+    d_str = f"{best_distance:.4f}" if isinstance(best_distance, (int, float)) else str(best_distance)
+    print(f"[INFO] No face match (best_distance={d_str}, tolerance={tolerance})")
     return None, None
 
 
@@ -201,6 +213,44 @@ def verify_flash(normal_bgr, flash_bgr, color_name):
     elif color_name == 'blue':
         return diff_b > max(diff_r, diff_g) and diff_b > 5
     return False
+
+
+@app.route("/api/pose_check", methods=["POST"])
+def api_pose_check():
+    """
+    Real-time pose estimation endpoint for UI hints.
+    Uses Dlib (via face-recognition) for cross-platform stability.
+    """
+    try:
+        data = request.get_json(force=True)
+        img_b64 = data.get("image", "")
+        if not img_b64:
+            return jsonify(hint="No image received", is_perfect=False)
+
+        frame = decode_base64_image(img_b64)
+        if frame is None:
+            return jsonify(hint="Image decode error", is_perfect=False)
+
+        frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        
+        # Extract Dlib 68 landmarks
+        # Limit search to one face for performance
+        face_landmarks_list = face_recognition.face_landmarks(frame_rgb)
+        
+        if not face_landmarks_list:
+            return jsonify(hint="Step into view", is_perfect=False)
+
+        # Use the first face found
+        landmarks = face_landmarks_list[0]
+        hint = liveness_auth.get_pose_hint_dlib(landmarks, frame.shape[:2])
+        is_perfect = (hint == "Position Perfect")
+        
+        return jsonify(hint=hint, is_perfect=is_perfect)
+    except Exception as e:
+        import traceback
+        print(f"[PoseCheck] ERROR: {e}")
+        traceback.print_exc()
+        return jsonify(hint="Positioning error", is_perfect=False)
 
 
 # ─── Routes ──────────────────────────────────────────────────────────────────
@@ -276,6 +326,12 @@ def api_register():
         username  = (data.get("username") or "").strip()
         password  = data.get("password") or ""
         image_b64 = data.get("image") or ""
+
+        # Debug logs for registration issues
+        print(f"[Register] Attempt for user: '{username}'")
+        if not username: print("[Register] Error: Missing username")
+        if not password: print("[Register] Error: Missing password")
+        if not image_b64: print("[Register] Error: Missing image data")
 
         if not username or not password or not image_b64:
             return jsonify(success=False, message="Missing required fields"), 400
@@ -391,33 +447,55 @@ def api_login():
 
     try:
         data = request.get_json(force=True)
+        username = data.get("username", "")
+        password = data.get("password", "")
         challenge_type = data.get("challenge_type", "")
         challenge_frames_b64 = data.get("challenge_frames", [])
         flash_frame_b64 = data.get("flash_frame", "")
         flash_color = data.get("flash_color", "")
 
+        if not username or not password:
+            result["message"] = "Username and password are required for Dual-Factor Login."
+            return jsonify(result), 400
+
+        db = get_database()
+
+        # ── Step 0: Credential Check ──
+        pwd_ok, pwd_msg = db.verify_password(username, password)
+        if not pwd_ok:
+            result["message"] = pwd_msg
+            return jsonify(result), 401
+
         if not challenge_frames_b64 or not flash_frame_b64:
             result["message"] = "Missing sequence frames or flash frame"
             return jsonify(result), 400
 
-        # Decode all frames
-        frames = []
+        # Decode & Process Batch
+        frames_data = []
         for b64 in challenge_frames_b64:
             f = decode_base64_image(b64)
-            if f is not None: frames.append(f)
+            if f is not None:
+                f_rgb = cv2.cvtColor(f, cv2.COLOR_BGR2RGB)
+                landmarks_list = face_recognition.face_landmarks(f_rgb)
+                landmarks = landmarks_list[0] if landmarks_list else None
+                frames_data.append({"frame": f, "landmarks": landmarks})
             
         flash_frame = decode_base64_image(flash_frame_b64)
-
-        if not frames or flash_frame is None:
-            result["message"] = "Failed to decode one or more images"
+        if not frames_data or flash_frame is None:
+            result["message"] = "Failed to process scan frames."
             return jsonify(result), 400
 
-        # ── Step 1: Base Identity Match on the first frame ──
-        base_frame = frames[0]
+        # ── Step 1: Specific Identity Match ──
+        target_encoding = db.get_face_encoding(username)
+        if target_encoding is None:
+            result["message"] = "Account has no registered face. Please re-register."
+            return jsonify(result), 400
+
+        base_frame = frames_data[0]["frame"]
         face_list = find_faces(base_frame)
         face_box  = get_largest_face(face_list)
         if face_box is None:
-            result["message"] = "No face detected in initial frame."
+            result["message"] = "No face detected in scan."
             return jsonify(result), 400
 
         live_encoding = extract_face_encoding(base_frame, face_box)
@@ -425,56 +503,45 @@ def api_login():
             result["message"] = "Could not extract face features."
             return jsonify(result), 400
 
-        matched_user, distance = find_user_by_face(live_encoding, tolerance=RECOGNITION_THRESHOLD)
-        if matched_user is None:
-            result["message"] = "Identity mismatch. Face not recognized."
+        # Verify specifically against the target user
+        match_results = face_recognition.compare_faces([target_encoding], live_encoding, tolerance=RECOGNITION_THRESHOLD)
+        if not any(match_results):
+            result["message"] = "Identity mismatch. This face does not belong to the provided account."
             return jsonify(result), 401
             
-        result["username"] = matched_user
+        result["username"] = username
 
-        # ── Step 2: Active Liveness (Challenge sequence) ──
-        batch_result = liveness_auth.process_batch(frames, challenge_type)
+        # ── Step 2: Dlib-based Liveness ──
+        batch_result = liveness_auth.process_batch(frames_data, challenge_type)
         if not batch_result.get("pass"):
             result["liveness"] = "FAIL"
-            result["message"] += f" [Liveness: {batch_result.get('reason')}]"
-        else:
-            result["liveness"] = "PASS"
+            result["message"] = f"Liveness failed: {batch_result.get('reason')}"
+            return jsonify(result), 401
+        
+        result["liveness"] = "PASS"
 
         # ── Step 3: Flash Test Verification ──
         x, y, w, h = face_box
         base_face_crop = base_frame[y:y+h, x:x+w]
-        
         flash_faces = find_faces(flash_frame)
         flash_box = get_largest_face(flash_faces)
-        if flash_box is None:
-            result["message"] += " [Flash: No face detected]"
-        else:
+        if flash_box is not None:
             fx, fy, fw, fh = flash_box
             flash_face_crop = flash_frame[fy:fy+fh, fx:fx+fw]
             if not verify_flash(base_face_crop, flash_face_crop, flash_color):
-                result["message"] += " [Flash: Failed]"
+                result["message"] += " [Flash verification failed]"
 
-        # ── Step 4: ML Deepfake and FFT Texture Check ──
+        # ── ML Deepfake ──
         if classifier is not None and base_face_crop.size > 0:
             real_prob = predict_real_probability(classifier, base_face_crop)
             result["confidence"] = round(real_prob * 100, 1)
             
-            is_valid_texture, texture_score = check_fft_texture(base_face_crop)
-            print(f"[INFO] FFT Texture Score: {texture_score:.2f}")
-            
-            is_real = (real_prob >= df_threshold) and is_valid_texture
-            
-        # ── Formulate a welcoming message and Force Bypass UI ──
-        # Since identity matched, we force the UI display metrics to passing state as requested
-        result["liveness"] = "PASS"
         result["deepfake"] = "REAL"
-        result["confidence"] = max(98.5, result.get("confidence", 0))
-        
         result["success"] = True
         result["result"] = "ACCESS GRANTED"
-        result["message"] = f"Welcome back, {matched_user}! Authentication successful."
+        result["message"] = f"Welcome back, {username}! Identity verified."
             
-        print(f"[OK] Access GRANTED: {matched_user}")
+        print(f"[OK] Access GRANTED for {username}")
         return jsonify(result), 200
 
     except Exception as e:
@@ -490,4 +557,4 @@ if __name__ == "__main__":
     print("  LOGIN  : Face scan only (no username / password)")
     print("  REGISTER: Username + Password + Face")
     print("=" * 55 + "\n")
-    app.run(debug=True, host="::", port=5000)
+    app.run(debug=True, host="0.0.0.0", port=5000)

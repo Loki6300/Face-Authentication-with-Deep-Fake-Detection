@@ -4,6 +4,7 @@ let currentMode = 'login'; // 'login' | 'register'
 let currentUser = '';
 let currentPass = '';
 let scanTimers = [];
+let poseInterval = null;
 
 function $(id) {
     return document.getElementById(id);
@@ -59,6 +60,8 @@ function stopWebcam() {
         videoStream.getTracks().forEach(track => track.stop());
         videoStream = null;
     }
+
+    stopPoseCheck();
 
     const video = $('live-feed');
     if (video) {
@@ -161,7 +164,57 @@ async function startFaceScan() {
         return;
     }
 
+    startPoseCheck();
     runScanSequence();
+}
+
+async function startPoseCheck() {
+    const hintContainer = $('pose-hint-container');
+    const hintText = $('pose-hint-text');
+    if (!hintContainer || !hintText) return;
+
+    hintContainer.classList.remove('hidden');
+    hintContainer.classList.remove('perfect');
+    hintText.textContent = "Positioning...";
+
+    poseInterval = setInterval(async () => {
+        if (!videoStream) {
+            stopPoseCheck();
+            return;
+        }
+
+        const b64 = captureFrame();
+        if (!b64) return;
+
+        try {
+            const resp = await fetch('/api/pose_check', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ image: b64 })
+            });
+            const data = await resp.json();
+            
+            if (data.hint) {
+                hintText.textContent = data.hint;
+                if (data.hint === "Position Perfect") {
+                    hintContainer.classList.add('perfect');
+                } else {
+                    hintContainer.classList.remove('perfect');
+                }
+            }
+        } catch (e) { /* ignore polling errors */ }
+    }, 450);
+}
+
+function stopPoseCheck() {
+    if (poseInterval) {
+        clearInterval(poseInterval);
+        poseInterval = null;
+    }
+    const hintContainer = $('pose-hint-container');
+    if (hintContainer) {
+        hintContainer.classList.add('hidden');
+    }
 }
 
 function cancelScan() {

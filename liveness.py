@@ -2,17 +2,8 @@ import math
 import random
 from collections import deque
 from dataclasses import dataclass
-from typing import Deque, Optional, Tuple
-
-import cv2
-import mediapipe as mp
-
-
-LEFT_EYE_IDX = [33, 160, 158, 133, 153, 144]
-RIGHT_EYE_IDX = [362, 385, 387, 263, 373, 380]
-MOUTH_CORNERS = [78, 308] # Left and Right outer corners
-EYE_CENTERS = [159, 386]  # Upper lid centers approx for normalization
-
+from typing import Deque, Optional, Tuple, List, Dict
+import numpy as np
 
 @dataclass
 class AuthState:
@@ -23,7 +14,8 @@ class AuthState:
     authenticated: bool = False
     denied: bool = False
     reason: str = ""
-
+    turned_left: bool = False
+    turned_right: bool = False
 
 class LivenessAuthenticator:
     def __init__(
@@ -43,26 +35,73 @@ class LivenessAuthenticator:
         self.auth_state: Optional[AuthState] = None
         self._eyes_closed_prev = False
 
-        self.face_mesh = None
-        # Some mediapipe builds expose only Tasks API (no mp.solutions).
-        if hasattr(mp, "solutions") and hasattr(mp.solutions, "face_mesh"):
-            self._mp_face_mesh = mp.solutions.face_mesh
-            self.face_mesh = self._mp_face_mesh.FaceMesh(
-                static_image_mode=False,
-                max_num_faces=1,
-                refine_landmarks=True,
-                min_detection_confidence=0.5,
-                min_tracking_confidence=0.5,
-            )
+    def get_pose_hint_dlib(self, landmarks_dict: Dict[str, List[Tuple[int, int]]], frame_shape: Tuple[int, int]) -> str:
+        """
+        Calculate head pose using Dlib's 68 landmarks.
+        landmarks_dict is from face_recognition.face_landmarks()
+        frame_shape: (height, width)
+        """
+        if not landmarks_dict:
+            return "Face not detected"
 
-    @staticmethod
-    def _random_challenge() -> Tuple[str, str]:
-        challenge_name = random.choice(["blink", "move_head", "smile"])
-        if challenge_name == "blink":
-            return challenge_name, "Blink naturally 1 time"
-        elif challenge_name == "smile":
-            return challenge_name, "Smile widely for the camera"
-        return challenge_name, "Turn your head left then right"
+        h, w = frame_shape
+        
+        # Key Points:
+        # Nose Tip: nose_tip[2]
+        # Eye Centers (approx)
+        left_eye = np.mean(landmarks_dict['left_eye'], axis=0)
+        right_eye = np.mean(landmarks_dict['right_eye'], axis=0)
+        nose_tip = landmarks_dict['nose_tip'][2]
+        chin = landmarks_dict['chin'][8]
+        nose_bridge_top = landmarks_dict['nose_bridge'][0]
+
+        # Normalize coordinates [0, 1]
+        nt_x, nt_y = nose_tip[0]/w, nose_tip[1]/h
+        le_x, le_y = left_eye[0]/w, left_eye[1]/h
+        re_x, re_y = right_eye[0]/w, right_eye[1]/h
+        ch_x, ch_y = chin[0]/w, chin[1]/h
+        nb_x, nb_y = nose_bridge_top[0]/w, nose_bridge_top[1]/h
+
+        # 1. Distance Check (Eye separation)
+        eye_width = max(abs(re_x - le_x), 1e-6)
+        if eye_width < 0.12: return "Move CLOSER to camera" # More relaxed
+        if eye_width > 0.60: return "Move slightly BACK"   # More relaxed
+
+        # 2. Centering Check (Nose tip)
+        if nt_x < 0.25: return "Move your body to the RIGHT" # More relaxed
+        if nt_x > 0.75: return "Move your body to the LEFT"  # More relaxed
+        if nt_y < 0.20: return "Move LOWER"                   # More relaxed
+        if nt_y > 0.80: return "Move HIGHER"                  # More relaxed
+
+        # 3. Yaw (Rotation L/R)
+        min_ex = min(le_x, re_x)
+        max_ex = max(le_x, re_x)
+        total_eye_span = max(max_ex - min_ex, 1e-6)
+        yaw_ratio = (nt_x - min_ex) / total_eye_span
+        
+        if yaw_ratio < 0.25: return "Turn face slightly LEFT" # More relaxed
+        if yaw_ratio > 0.75: return "Turn face slightly RIGHT" # More relaxed
+
+        # 4. Pitch (Up/Down)
+        upper = abs(nt_y - nb_y)
+        lower = abs(ch_y - nt_y)
+        pitch_ratio = upper / max(upper + lower, 1e-6)
+        
+        if pitch_ratio < 0.20: return "Look slightly DOWN" # More relaxed
+        if pitch_ratio > 0.80: return "Look slightly UP"   # More relaxed
+
+        return "Position Perfect"
+
+    def _distance_tuple(self, p1: Tuple[int, int], p2: Tuple[int, int]) -> float:
+        return math.sqrt((p1[0]-p2[0])**2 + (p1[1]-p2[1])**2)
+
+    def _eye_aspect_ratio_dlib(self, eye_pts: List[Tuple[int, int]]) -> float:
+        # pts: 0=left corner, 1,2=top, 3=right corner, 4,5=bottom
+        if len(eye_pts) < 6: return 0.5
+        v1 = self._distance_tuple(eye_pts[1], eye_pts[5])
+        v2 = self._distance_tuple(eye_pts[2], eye_pts[4])
+        horiz = self._distance_tuple(eye_pts[0], eye_pts[3])
+        return (v1 + v2) / (2.0 * max(horiz, 1e-6))
 
     def reset(self) -> None:
         self.auth_state = None
@@ -78,16 +117,24 @@ class LivenessAuthenticator:
                 challenge_prompt=challenge_prompt,
             )
 
+    def _random_challenge(self) -> Tuple[str, str]:
+        challenges = [
+            ("blink", "Blink your eyes naturally"),
+            ("smile", "Smile widely for the camera"),
+            ("turn_left", "Slowly turn your head to the LEFT"),
+            ("turn_right", "Slowly turn your head to the RIGHT"),
+            ("move_head", "Move your head LEFT then RIGHT")
+        ]
+        return random.choice(challenges)
+
     def process_frame(
         self,
-        frame_bgr,
-        face_box: Optional[Tuple[int, int, int, int]],
+        landmarks_dict: Optional[Dict[str, List[Tuple[int, int]]]],
         now_s: float,
     ) -> Tuple[Optional[AuthState], dict]:
         diagnostics = {
             "ear": None,
-            "motion_std": None,
-            "face_mesh_available": self.face_mesh is not None,
+            "smile_ratio": None,
         }
         if self.auth_state is None:
             return None, diagnostics
@@ -98,60 +145,113 @@ class LivenessAuthenticator:
             self.auth_state.reason = "Challenge timeout (possible spoof/deepfake)"
             return self.auth_state, diagnostics
 
-        if face_box is None:
+        if not landmarks_dict:
             return self.auth_state, diagnostics
 
-        x, y, w, h = face_box
-        cx = x + (w / 2.0)
-        cy = y + (h / 2.0)
-        self.face_center_history.append((cx, cy))
-        diagnostics["motion_std"] = self._motion_std()
+        # 1. Blink Detection (EAR)
+        ear_l = self._eye_aspect_ratio_dlib(landmarks_dict['left_eye'])
+        ear_r = self._eye_aspect_ratio_dlib(landmarks_dict['right_eye'])
+        ear_avg = (ear_l + ear_r) / 2.0
+        diagnostics["ear"] = ear_avg
 
-        if self.face_mesh is not None:
-            frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-            results = self.face_mesh.process(frame_rgb)
-            if results.multi_face_landmarks:
-                landmarks = results.multi_face_landmarks[0].landmark
-                ear_left = self._eye_aspect_ratio(landmarks, LEFT_EYE_IDX)
-                ear_right = self._eye_aspect_ratio(landmarks, RIGHT_EYE_IDX)
-                ear_avg = (ear_left + ear_right) / 2.0
-                diagnostics["ear"] = ear_avg
+        eyes_closed = (ear_avg < self.ear_threshold)
+        if eyes_closed and not self._eyes_closed_prev:
+            self.auth_state.blink_count += 1
+        self._eyes_closed_prev = eyes_closed
 
-                mouth_ext = self._distance(landmarks[MOUTH_CORNERS[0]], landmarks[MOUTH_CORNERS[1]])
-                eye_dist = max(self._distance(landmarks[EYE_CENTERS[0]], landmarks[EYE_CENTERS[1]]), 1e-6)
-                smile_ratio = mouth_ext / eye_dist
+        # 2. Smile Detection
+        m_left = landmarks_dict['top_lip'][0]
+        m_right = landmarks_dict['top_lip'][6]
+        e_left = landmarks_dict['left_eye'][0]
+        e_right = landmarks_dict['right_eye'][3]
+        
+        mouth_width = self._distance_tuple(m_left, m_right)
+        eye_dist = max(self._distance_tuple(e_left, e_right), 1e-6)
+        smile_ratio = mouth_width / eye_dist
+        diagnostics["smile_ratio"] = smile_ratio
 
-                eyes_closed = ear_avg < self.ear_threshold
-                if eyes_closed and not self._eyes_closed_prev:
-                    self.auth_state.blink_count += 1
-                self._eyes_closed_prev = eyes_closed
+        # 3. Yaw Detection
+        nose_tip = landmarks_dict['nose_tip'][2]
+        le_x = np.mean(landmarks_dict['left_eye'], axis=0)[0]
+        re_x = np.mean(landmarks_dict['right_eye'], axis=0)[0]
+        min_ex = min(le_x, re_x)
+        total_span = max(abs(re_x - le_x), 1e-6)
+        yaw_ratio = (nose_tip[0] - min_ex) / total_span
 
-                challenge_name = self.auth_state.challenge_name
-                if challenge_name == "blink":
-                    if self.auth_state.blink_count >= self.blink_target:
-                        self.auth_state.authenticated = True
-                        self.auth_state.reason = "Live user verified (blink challenge)"
-                elif challenge_name == "move_head":
-                    if (diagnostics["motion_std"] or 0.0) >= self.min_motion_std:
-                        self.auth_state.authenticated = True
-                        self.auth_state.reason = "Live user verified (head-motion challenge)"
-                elif challenge_name == "smile":
-                    # Typical neutral face mouth-width to eye-dist ratio is ~0.9 to 1.1. Smiling pushes it above 1.15.
-                    if smile_ratio > 1.12:
-                        self.auth_state.authenticated = True
-                        self.auth_state.reason = "Live user verified (smile challenge)"
-        else:
-            # Fallback mode when face-mesh API is unavailable.
-            if (diagnostics["motion_std"] or 0.0) >= (self.min_motion_std * 1.5):
+        if yaw_ratio < 0.25: self.auth_state.turned_left = True
+        if yaw_ratio > 0.75: self.auth_state.turned_right = True
+
+        chal = self.auth_state.challenge_name
+        if chal == "blink" and self.auth_state.blink_count >= self.blink_target:
+            self.auth_state.authenticated = True
+            self.auth_state.reason = "Live user verified (blink)"
+        elif chal == "smile" and smile_ratio > 1.10:
+            self.auth_state.authenticated = True
+            self.auth_state.reason = "Live user verified (smile)"
+        elif chal in ["move_head", "turn_left", "turn_right"]:
+            if (chal == "turn_left" and self.auth_state.turned_left) or \
+               (chal == "turn_right" and self.auth_state.turned_right) or \
+               (chal == "move_head" and self.auth_state.turned_left and self.auth_state.turned_right):
                 self.auth_state.authenticated = True
-                self.auth_state.reason = "Live user verified (motion fallback)"
+                self.auth_state.reason = "Live user verified (head turn)"
 
         return self.auth_state, diagnostics
 
-    def process_batch(self, frames_bgr: list, challenge_name: str) -> dict:
+    def get_pose_hint(self, landmarks) -> str:
         """
-        Process a batch of pre-captured frames instantly for a specific challenge.
-        Bypasses the real-time timeout logic since frames are captured on the client.
+        Calculate precise head pose and return a helpful instruction.
+        Tuned for high-accuracy liveness check positioning.
+        """
+        if not landmarks:
+            return "Face not detected"
+
+        nose = landmarks[1]
+        left_eye = landmarks[33]
+        right_eye = landmarks[263]
+        forehead = landmarks[10]
+        chin = landmarks[152]
+
+        # 1. Distance Check (Eye separation)
+        eye_width = max(abs(right_eye.x - left_eye.x), 1e-6)
+        if eye_width < 0.18:
+            return "Move CLOSER to camera"
+        if eye_width > 0.45:
+            return "Move slightly BACK"
+
+        # 2. Centering Check (Nose relative to frame center 0.5, 0.5)
+        if nose.x < 0.35:
+            return "Move your body to the RIGHT"
+        if nose.x > 0.65:
+            return "Move your body to the LEFT"
+        if nose.y < 0.25:
+            return "Move LOWER"
+        if nose.y > 0.75:
+            return "Move HIGHER"
+
+        # 3. Yaw (Left/Right Rotation)
+        min_x = min(left_eye.x, right_eye.x)
+        yaw_ratio = (nose.x - min_x) / eye_width
+        
+        if yaw_ratio < 0.35: # Slightly more relaxed (was 0.38)
+            return "Turn face slightly LEFT"
+        if yaw_ratio > 0.65: # Slightly more relaxed (was 0.62)
+            return "Turn face slightly RIGHT"
+
+        # 4. Pitch (Up/Down Tilt)
+        face_height = max(abs(chin.y - forehead.y), 1e-6)
+        pitch_ratio = (nose.y - forehead.y) / face_height
+        
+        if pitch_ratio < 0.42:
+            return "Look slightly DOWN"
+        if pitch_ratio > 0.58:
+            return "Look slightly UP"
+
+        return "Position Perfect"
+
+    def process_batch(self, frame_data_list: List[dict], challenge_name: str) -> dict:
+        """
+        Process a batch of (frame, landmarks) for a challenge.
+        frame_data_list: list of {"frame": bgr, "landmarks": dict or None}
         """
         self.reset()
         self.auth_state = AuthState(
@@ -159,32 +259,16 @@ class LivenessAuthenticator:
             challenge_name=challenge_name
         )
         
-        # We need sequential pseudo-timestamps to avoid timeout
         pseudotime = 0.0
-        
-        for frame in frames_bgr:
-            # Simple fallback for face box since mediapipe detects its own inside process_frame
-            h, w = frame.shape[:2]
-            dummy_box = (int(w*0.3), int(h*0.3), int(w*0.4), int(h*0.4))
-            
-            state, diag = self.process_frame(frame, face_box=dummy_box, now_s=pseudotime)
-            pseudotime += 0.5 # Add half a second per frame
-            
+        for data in frame_data_list:
+            landmarks = data.get("landmarks")
+            state, diag = self.process_frame(landmarks, now_s=pseudotime)
             if state and state.authenticated:
                 return {"pass": True, "reason": state.reason, "diagnostics": diag}
-                
+            pseudotime += 0.4
+
         reason = self.auth_state.reason if self.auth_state and self.auth_state.reason else f"Failed to detect {challenge_name}"
         return {"pass": False, "reason": reason, "diagnostics": {}}
-
-    @staticmethod
-    def _distance(a, b) -> float:
-        return math.sqrt(((a.x - b.x) ** 2) + ((a.y - b.y) ** 2))
-
-    def _eye_aspect_ratio(self, landmarks, idx) -> float:
-        p1, p2, p3, p4, p5, p6 = [landmarks[i] for i in idx]
-        vertical = self._distance(p2, p6) + self._distance(p3, p5)
-        horizontal = max(self._distance(p1, p4), 1e-6)
-        return vertical / (2.0 * horizontal)
 
     def _motion_std(self) -> float:
         if len(self.face_center_history) < 5:

@@ -4,6 +4,8 @@ let currentMode  = 'login'; // 'login' | 'register'
 let currentUser  = '';       // Only used during registration
 let currentPass  = '';       // Only used during registration
 let scanTimers   = [];
+let poseInterval = null;
+let isPositionPerfect = false;
 
 function $(id) { return document.getElementById(id); }
 
@@ -32,7 +34,22 @@ function showToast(message, type = 'success') {
 }
 
 // ─── Webcam ───────────────────────────────────────────────────────────────────
+async function checkHardwareSupport() {
+    if (!window.isSecureContext) {
+        showToast('Camera blocked: You are using an insecure IP (10.0.0.x). Please use localhost OR switch to HTTPS.', 'error');
+        console.warn('Insecure Context detected. Camera access is restricted by the browser.');
+        return false;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showToast('Camera API not found. Please try a different browser.', 'error');
+        return false;
+    }
+    return true;
+}
+
 async function startWebcam() {
+    if (!await checkHardwareSupport()) return false;
+    
     try {
         videoStream = await navigator.mediaDevices.getUserMedia({
             video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
@@ -51,7 +68,13 @@ async function startWebcam() {
         return true;
     } catch (err) {
         console.error('Camera error:', err);
-        showToast('Cannot access webcam. Ensure permissions are granted.', 'error');
+        let msg = 'Cannot access webcam.';
+        if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+            msg = 'Camera permission denied. Please click the camera icon in your address bar to allow.';
+        } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+            msg = 'No camera found on this device.';
+        }
+        showToast(msg, 'error');
         return false;
     }
 }
@@ -61,6 +84,9 @@ function stopWebcam() {
         videoStream.getTracks().forEach(track => track.stop());
         videoStream = null;
     }
+    
+    stopPoseCheck();
+
     const video = $('live-feed');
     if (video) {
         video.style.display = 'none';
@@ -88,7 +114,7 @@ function updateFormFields() {
     if (subtitle) {
         subtitle.textContent = isRegister
             ? 'Create your account with username, password & face'
-            : 'No password needed — just your face';
+            : 'Access your account with username, password & face';
     }
 
     // Scan button label
@@ -105,15 +131,9 @@ function updateFormFields() {
             : 'Keep your face centered — we\'ll identify you';
     }
 
-    // Clear inputs when switching
-    if (!isRegister) {
-        const uEl = $('auth-username');
-        const pEl = $('auth-password');
-        if (uEl) uEl.value = '';
-        if (pEl) pEl.value = '';
-        currentUser = '';
-        currentPass = '';
-    }
+    // Clear inputs when switching (removed clearing because we want them for login too)
+    currentUser = '';
+    currentPass = '';
 }
 
 // ─── Mode Toggle ──────────────────────────────────────────────────────────────
@@ -227,17 +247,36 @@ function validateRegisterForm() {
     return true;
 }
 
+async function startCountdown(seconds) {
+    const overlay = $('countdown-overlay');
+    const number = $('countdown-number');
+    if (!overlay || !number) return;
+
+    overlay.classList.remove('hidden');
+    for (let i = seconds; i > 0; i--) {
+        number.textContent = i;
+        await new Promise(r => setTimeout(r, 1000));
+    }
+    overlay.classList.add('hidden');
+}
+
 // ─── Start Scan ───────────────────────────────────────────────────────────────
 async function startFaceScan() {
-    if (currentMode === 'register') {
-        if (!validateRegisterForm()) return;
-        currentUser = ($('auth-username')?.value || '').trim();
-        currentPass = ($('auth-password')?.value || '');
-    } else {
-        currentUser = '';
-        currentPass = '';
+    // Validations: requires both for BOTH modes now (Dual-Factor)
+    const user = ($('auth-username')?.value || '').trim();
+    const pass = ($('auth-password')?.value || '');
+    
+    if (!user || !pass) {
+        showToast('Please enter both username and password.', 'error');
+        return;
     }
 
+    if (currentMode === 'register') {
+        if (!validateRegisterForm()) return;
+    } 
+
+    currentUser = user;
+    currentPass = pass;
     updateCameraChips();
     showPage('page-camera');
     resetScanSteps();
@@ -248,9 +287,11 @@ async function startFaceScan() {
         return;
     }
 
+    startPoseCheck();
+
+    // Challenge Defense: Ensure no virtual cameras
     const video = $('live-feed');
     if (video) {
-        // Virtual Camera Defense
         const track = video.srcObject.getVideoTracks()[0];
         const label = track.label.toLowerCase();
         if (label.includes('obs') || label.includes('virtual') || label.includes('camtasia') || label.includes('snap')) {
@@ -260,6 +301,9 @@ async function startFaceScan() {
             return;
         }
     }
+
+    // 3s Preparation Countdown (for both Register and Login as requested)
+    await startCountdown(3);
 
     if (currentMode === 'login') {
         runAdvancedLoginSequence();
@@ -287,9 +331,92 @@ function cancelScan() {
     showPage('page-auth');
 }
 
+// ─── Continuous Pose Feedback ────────────────────────────────────────────────
+async function startPoseCheck() {
+    const hintContainer = $('pose-hint-container');
+    const hintText = $('pose-hint-text');
+    const skipBtn = $('btn-skip-align');
+    if (!hintContainer || !hintText) return;
+
+    hintContainer.classList.remove('hidden');
+    hintContainer.classList.remove('perfect');
+    hintText.textContent = "Positioning...";
+    isPositionPerfect = false;
+
+    poseInterval = setInterval(async () => {
+        if (!videoStream) {
+            stopPoseCheck();
+            return;
+        }
+
+        const b64 = captureFrame(0.4); // Faster polling with lower quality
+        if (!b64) return;
+
+        try {
+            const resp = await fetch('/api/pose_check', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ image: b64 })
+            });
+            const data = await resp.json();
+            
+            if (data.hint) {
+                hintText.textContent = data.hint;
+                isPositionPerfect = !!data.is_perfect;
+
+                if (isPositionPerfect) {
+                    hintContainer.classList.add('perfect');
+                    hintContainer.classList.remove('warning');
+                } else {
+                    hintContainer.classList.remove('perfect');
+                    // Pulse or highlight if not perfect
+                    hintContainer.classList.add('warning');
+                }
+            }
+        } catch (e) { /* ignore polling errors */ }
+    }, 300); // Poll faster (300ms) for better responsiveness
+}
+
+async function waitForPerfectPosition(timeoutMs = 20000) {
+    const status = $('scan-status');
+    const skipBtn = $('btn-skip-align');
+    const start = Date.now();
+    
+    if (skipBtn) skipBtn.style.display = 'inline-block';
+    
+    // UI update to show we are waiting for positioning
+    if (status) status.textContent = "Align your face...";
+
+    return new Promise((resolve) => {
+        const check = setInterval(() => {
+            if (isPositionPerfect) {
+                clearInterval(check);
+                if (skipBtn) skipBtn.style.display = 'none';
+                resolve(true);
+            }
+            if (Date.now() - start > timeoutMs) {
+                clearInterval(check);
+                if (skipBtn) skipBtn.style.display = 'none';
+                resolve(false);
+            }
+        }, 100);
+    });
+}
+
+function stopPoseCheck() {
+    if (poseInterval) {
+        clearInterval(poseInterval);
+        poseInterval = null;
+    }
+    const hintContainer = $('pose-hint-container');
+    if (hintContainer) {
+        hintContainer.classList.add('hidden');
+    }
+}
+
 // ─── Scan Sequence (animated steps) ──────────────────────────────────────────
 
-function runStandardScanSequence() {
+async function runStandardScanSequence() {
     const loader = $('scan-loader');
     const status = $('scan-status');
     const bbox   = $('scan-bbox');
@@ -300,27 +427,38 @@ function runStandardScanSequence() {
     clearScanTimers();
     resetScanSteps();
 
+    // Positioning Gating removed for speed
+    // const positioned = await waitForPerfectPosition();
+
+    // STOP POSE CHECK / HIDE HINTS to avoid confusing the user
+    // The user should now focus ONLY on the progress steps.
+    stopPoseCheck();
+    const hintContainer = $('pose-hint-container');
+    if (hintContainer) hintContainer.classList.add('hidden');
+
     const steps = ['Detecting face...', 'Checking liveness...', 'Analyzing deepfake...', 'Saving enrollment...'];
     status.textContent = steps[0];
 
-    scanTimers.push(setTimeout(() => {
-        setStepState('step-face', 'done');
-        setStepState('step-live', 'active');
-        status.textContent = steps[1];
-    }, 1100));
-
-    scanTimers.push(setTimeout(() => {
-        setStepState('step-live', 'done');
-        setStepState('step-deepfake', 'active');
-        status.textContent = steps[2];
-    }, 2400));
-
-    scanTimers.push(setTimeout(() => {
+    scanTimers.push(setTimeout(async () => {
         setStepState('step-deepfake', 'done');
         setStepState('step-match', 'active');
         status.textContent = steps[3];
-        finishStandardScan();
-    }, 3800));
+        
+        // Capture final face image for registration
+        const enrollmentImage = captureFrame(0.92);
+        if (!enrollmentImage) {
+            showToast('Failed to capture face. Try again.', 'error');
+            finishScan();
+            return;
+        }
+
+        const result = await sendToAPI(enrollmentImage);
+        stopWebcam();
+        bbox.classList.remove('scanning');
+        
+        // Use result status for UI
+        buildResultsUI(result);
+    }, 1200));
 }
 
 async function runAdvancedLoginSequence() {
@@ -334,29 +472,46 @@ async function runAdvancedLoginSequence() {
     clearScanTimers();
     resetScanSteps();
 
-    const challenges = ['blink', 'smile', 'move_head'];
+    // Challenge Gating removed for speed
+    // await waitForPerfectPosition();
+
+    // STOP POSE CHECK / HIDE HINTS to avoid confusing the user
+    // The user should now focus ONLY on the active liveness challenge.
+    stopPoseCheck();
+    const hintContainer = $('pose-hint-container');
+    if (hintContainer) hintContainer.classList.add('hidden');
+
+    const challenges = ['blink', 'smile', 'move_head', 'turn_left', 'turn_right'];
     const selectedChallenge = challenges[Math.floor(Math.random() * challenges.length)];
     
     // UI Updates
     prompt.style.display = 'block';
     
+    let captureFrames = 20; // Default 2 seconds
+    let captureInterval = 100;
+
     if (selectedChallenge === 'blink') {
         text.textContent = "Blink naturally 1 time";
     } else if (selectedChallenge === 'smile') {
         text.textContent = "Smile widely for the camera";
+    } else if (selectedChallenge === 'turn_left') {
+        text.textContent = "Slowly turn your head to the LEFT";
+    } else if (selectedChallenge === 'turn_right') {
+        text.textContent = "Slowly turn your head to the RIGHT";
     } else {
-        text.textContent = "Turn your head left, then right";
+        text.textContent = "Turn your head Left, then Right";
+        captureFrames = 35; // Give more time (3.5s) for full rotation
     }
 
     setStepState('step-face', 'done');
     setStepState('step-live', 'active');
     status.textContent = "Perform the challenge...";
 
-    // Capture ~20 frames over 2 seconds (roughly 10 fps) to catch fast blinks
+    // Capture frames
     let frames = [];
-    for (let i = 0; i < 20; i++) {
-        frames.push(captureFrame(0.4)); // low quality for sequence to save bandwidth
-        await new Promise(r => setTimeout(r, 100));
+    for (let i = 0; i < captureFrames; i++) {
+        frames.push(captureFrame(0.4));
+        await new Promise(r => setTimeout(r, captureInterval));
     }
 
     // Flash Test
@@ -387,6 +542,8 @@ async function runAdvancedLoginSequence() {
     // Package and send
     stopWebcam();
     const payload = {
+        username: currentUser,
+        password: currentPass,
         challenge_type: selectedChallenge,
         challenge_frames: frames,
         flash_frame: flashFrame,
@@ -394,8 +551,8 @@ async function runAdvancedLoginSequence() {
     };
     bbox.classList.remove('scanning');
     
-    const response = await sendAdvancedLoginAPI(payload);
-    buildResultsUI(response);
+    const result = await sendAdvancedLoginAPI(payload);
+    buildResultsUI(result);
 }
 
 // ─── Capture & API ────────────────────────────────────────────────────────────
@@ -470,7 +627,7 @@ async function sendAdvancedLoginAPI(payload) {
     return data;
 }
 
-async function finishStandardScan() {
+async function finishScan() {
     clearScanTimers();
     const loader = $('scan-loader');
     const bbox   = $('scan-bbox');

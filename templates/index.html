@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Face Authentication | Deepfake Detection</title>
     <meta name="description" content="Secure face-based authentication system with deepfake detection and liveness checks.">
-    <link rel="stylesheet" href="/static/style.css">
+    <link rel="stylesheet" href="/static/style.css?v=4">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 </head>
 <body>
@@ -141,6 +141,9 @@
                             <span class="chip" id="chip-user">USER: —</span>
                             <span class="chip" id="chip-mode">MODE: LOGIN</span>
                         </div>
+                        <div id="countdown-overlay" class="countdown-overlay hidden">
+                            <span id="countdown-number">3</span>
+                        </div>
                     </div>
                     
                     <div class="bounding-box" id="scan-bbox">
@@ -149,6 +152,10 @@
                         <div class="corner bottom-left"></div>
                         <div class="corner bottom-right"></div>
                         <div class="scanning-line"></div>
+                    </div>
+
+                    <div id="pose-hint-container" class="pose-hint-container hidden">
+                        <span id="pose-hint-text">Center your face</span>
                     </div>
                 </div>
             </div>
@@ -208,6 +215,6 @@
     </main>
 
     <canvas id="capture-canvas" style="display:none;"></canvas>
-    <script src="/static/script.js"></script>
+    <script src="/static/script.js?v=4"></script>
 </body>
 </html>
