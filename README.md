@@ -1,92 +1,113 @@
-# Face-Detection Based Authentication to Protect Against Deepfake Attacks
+# Face Detection Based Authentication System
+## Protected Against Deepfake Attacks
 
-This project implements a webcam authentication pipeline with anti-spoof checks:
+A professional, multi-layered security system that combines **Traditional Credentials**, **Advanced Biometrics**, and **AI-driven Anti-Spoofing** to ensure high-security authentication.
 
-- Face detection (OpenCV Haar Cascade)
-- Randomized liveness verification challenge (blink or head motion, with automatic motion-only fallback)
-- Deepfake classification trained on your dataset (`dataset/real`, `dataset/fake`)
-- Face quality gate (blur + brightness) before model scoring
-- Multi-frame score smoothing before final model decision
-- Final access decision from combined signals
-- Clear terminal logs for auth state and auth result
+---
 
-## Dataset structure
+## 🎯 Key Features
 
-Keep your data in this format:
+- ✅ **Dual-Factor Login**: Combines Password + Face scan for maximum security.
+- ✅ **Deepfake Detection**: ML classification trained to detect digital masks and AI-generated spoofs.
+- ✅ **Active Liveness Detection**: Real-time challenges (Blink detection, Head motion, Flash reflection test).
+- ✅ **Face Search & Match**: 128-dimensional biometric encoding comparison.
+- ✅ **Web & CLI Interfaces**: Choose between a modern browser experience or a terminal-based demo.
 
-```text
-dataset/
-  real/
-    real_00001.jpg
-    ...
-  fake/
-    fake_00001.jpg
-    ...
-```
+---
 
-## Install dependencies
+## 💻 System Requirements
 
+### Hardware Requirements
+- **CPU**: Minimum 2.0 GHz Dual-Core processor (Intel i3/Ryzen 3 or better).
+- **RAM**: 4GB Minimum (8GB Recommended for smooth liveness checks).
+- **Storage**: 500MB Free disk space.
+- **Webcam**: Standard USB or Integrated camera (720p resolution recommended).
+
+### Software Requirements
+- **Operating System**: Windows 10/11, Linux (Ubuntu 20.0+), or macOS.
+- **Python Version**: Python 3.8, 3.9, 3.10, or 3.11.
+- **Web Browser**: Latest version of Chrome, Edge, or Firefox.
+
+---
+
+## 🚀 Installation & Setup
+
+### 1. Project Setup
+If you are moving this project to a **separate PC/Laptop**, copy the entire folder or clone it:
 ```bash
-python -m pip install -r requirements.txt
+cd "Face Detection"
 ```
 
-## Train model
+### 2. Install Dependencies
+Run the following command to install all required libraries:
+```bash
+pip install -r requirements.txt
+```
+> [!NOTE]
+> If you are on Windows and face issues with `face-recognition` or `dlib`, ensure you have **Visual Studio Build Tools** installed with C++ development support.
 
+### 3. Initialize the AI Model
+Before running the demo, you must train the deepfake detection model using the provided dataset:
 ```bash
 python train_model.py
 ```
+This generates `models/deepfake_model.joblib` which is required for all authentication checks.
 
-Training outputs:
-- `models/deepfake_model.joblib`
-- `models/deepfake_model_threshold.txt` (auto-tuned REAL threshold)
+---
 
-Training script also prints:
-- best model among candidates
-- validation accuracy/F1
-- leaderboard
-- classification report
+## 🌐 Running the Demo (Web App)
 
-## Run live authentication
+The Web App is the primary interface for this project.
 
+1.  **Start the Server**:
+    ```bash
+    python app.py
+    ```
+2.  **Access the UI**: Open your browser and navigate to `http://localhost:5000`.
+3.  **Registration**:
+    - Click **"Register"** in the sidebar.
+    - Set a username and a strong password.
+    - Follow instructions to capture your face.
+4.  **Login**:
+    - Select **"Login"** mode.
+    - Enter your credentials and complete the live face scan.
+    - Perform liveness challenges (Blink/Turn head) as prompted.
+
+---
+
+## 🖥️ Running the Demo (CLI/Terminal)
+
+For a terminal-based experience, use:
 ```bash
 python main.py
 ```
+This will open a menu where you can register and authenticate using an OpenCV window. Use `ESC` to exit and `r` to reset challenges.
 
-Controls:
-- `ESC` quit
-- `r` reset challenge
+---
 
-## Runtime decision logic
+## 📁 Project Structure
 
-For each frame:
-1. Detect largest face.
-2. Run liveness:
-   - If `mediapipe.solutions.face_mesh` is available: random challenge (blink or head motion)
-   - Otherwise: motion fallback mode
-3. Run quality checks on face crop:
-   - blur threshold
-   - brightness range
-4. If quality passes, run deepfake model and collect REAL probabilities across recent frames.
-5. Compute smoothed REAL probability (rolling average) and compare with tuned threshold.
-6. Grant only when liveness passes and smoothed score is above tuned threshold.
-7. Deny on liveness timeout or fake prediction.
+- `app.py`: Main Flask web server.
+- `main.py`: CLI entrance point.
+- `train_model.py`: Script to train the Deepfake detection model.
+- `liveness.py`: Logic for motion and blink detection.
+- `deepfake_model.py`: AI inference logic for spoof detection.
+- `user_database.py`: Handles local storage of user credentials and biometric data.
+- `dataset/`: Contains training data (`real`/`fake`) and registered user data (`users`).
+- `templates/` & `static/`: Frontend files for the Web UI.
 
-## Terminal output examples
+---
 
-The app logs status changes only (not every frame), for example:
+## 🔧 Troubleshooting
 
-- `AUTH STATUS: Show your face to start challenge`
-- `AUTH STATUS: Challenge in progress`
-- `AUTH STATUS: Running motion fallback liveness check`
-- `AUTH STATUS: Improve camera quality (lighting/focus)`
-- `AUTH RESULT: REAL USER - ACCESS GRANTED`
-- `AUTH RESULT: SPOOF/DEEPFAKE SUSPECTED - ACCESS DENIED`
+| Issue | Solution |
+| :--- | :--- |
+| **"Webcam not found"** | Ensure no other apps (Zoom, Teams) are using the camera. |
+| **"Model not found"** | You must run `python train_model.py` at least once before starting the app. |
+| **"dlib install error"** | On Windows, download the [pre-compiled dlib wheel](https://pypi.org/project/dlib/) if pip fails. |
+| **Low Quality Denied** | Improve room lighting and ensure you are looking directly at the camera. |
 
-## Current dependencies
+---
 
-- `opencv-python`
-- `mediapipe`
-- `numpy`
-- `scikit-learn`
-- `joblib`
-
+## 📜 Credits & License
+Created for **Educational Purposes** to demonstrate anti-spoofing techniques in biometric systems.

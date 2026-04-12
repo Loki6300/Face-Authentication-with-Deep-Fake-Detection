@@ -13,6 +13,7 @@ import os
 import sys
 from pathlib import Path
 
+
 from register_v2 import register_user
 from authenticate_v2 import authenticate_user
 from user_database import get_database
